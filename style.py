@@ -10,12 +10,14 @@ import plotly.graph_objects as go
 import plotly.io as pio
 import streamlit as st
 
-# Brand palette (matches the colours already used in app.py)
+# Dashboard palette. The Plotly series retain their existing colours.
 NAVY = "#0b2545"
 BLUE = "#2a78d6"
-BLUE_DARK = "#104281"
-BLUE_SOFT = "#eef5fd"
-BORDER = "#d9e6f5"
+ACCENT = "#1659b8"
+BLUE_SOFT = "#edf3fb"
+SURFACE = "#f7f9fc"
+BORDER = "#d9e3f0"
+PLOT_BORDER = "#d9e6f5"
 MUTED = "#5b6b82"
 SERIES = [BLUE, "#eb6834", "#1baf7a", "#eda100", "#e87ba4"]  # chart colour order
 
@@ -28,75 +30,108 @@ html, body, [class*="css"], .stMarkdown, .stText, button, input, textarea, selec
     font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif !important;
 }}
 [data-testid="stAppViewContainer"] {{
-    background: linear-gradient(180deg, #eaf3fd 0%, #f7fbff 220px, #ffffff 420px);
+    background: {SURFACE};
 }}
 [data-testid="stHeader"] {{ background: transparent; }}
-.block-container {{ padding-top: 2rem; padding-bottom: 4rem; max-width: 1280px; }}
+.block-container {{
+    container-type: inline-size;
+    padding: 2.75rem clamp(1rem, 3vw, 3rem) 3.5rem;
+    max-width: 1400px;
+}}
 
 /* ---------- app header block (top of the main page) ---------- */
 .rl-header {{
-    display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px;
-    padding: 4px 0 18px; margin-bottom: 8px; border-bottom: 1px solid {BORDER};
+    display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 1rem;
+    position: relative; overflow: hidden;
+    padding: clamp(1rem, 3vw, 1.75rem);
+    border: 1px solid #cadbf2; border-radius: 18px;
+    background: radial-gradient(ellipse at 95% 0%, #d6e7fd, transparent 65%), #edf4fd;
 }}
-.rl-title {{ font-size: 2.4rem; font-weight: 700; color: {NAVY}; letter-spacing: -0.03em; line-height: 1.1; }}
-.rl-tagline {{ color: {MUTED}; font-size: 1.02rem; margin: 6px 0 10px; }}
+.rl-header .rl-title {{
+    padding: 0; margin: 0; color: {NAVY}; font-weight: 700;
+    font-size: clamp(2rem, 4.5vw, 3.25rem); letter-spacing: -.06em; line-height: 1.05;
+}}
+.rl-tagline {{ color: {MUTED}; font-size: 1rem; margin: .5rem 0 .75rem; }}
 .rl-pill {{
-    display: inline-block; background: #ffffff; color: {BLUE_DARK}; border: 1px solid {BORDER};
-    border-radius: 999px; padding: 4px 12px; font-size: .82rem; font-weight: 600;
-    box-shadow: 0 1px 2px rgba(11,37,69,.05);
+    display: inline-block; background: #ffffff; color: {NAVY}; border: 1px solid {BORDER};
+    border-radius: 999px; padding: .25rem .7rem; font-size: .8rem; font-weight: 600;
 }}
-.rl-meta {{ color: {MUTED}; font-size: .82rem; text-align: right; line-height: 1.5; }}
-.rl-meta b {{ color: {NAVY}; font-weight: 600; }}
+.rl-meta {{
+    display: grid; gap: .22rem; color: {MUTED}; font-size: .78rem; line-height: 1.4;
+    border-left: 2px solid #a8c4ea; padding-left: .75rem;
+}}
+.rl-meta strong {{ color: {NAVY}; font-size: .88rem; font-weight: 600; }}
 
 /* ---------- headings ---------- */
-h1 {{
-    color: {NAVY}; font-weight: 700 !important; letter-spacing: -0.02em;
-    font-size: 2.3rem !important; margin-bottom: 0 !important;
-}}
 h2 {{
-    color: {NAVY}; font-weight: 700 !important; font-size: 1.35rem !important;
-    letter-spacing: -0.01em; margin-top: 2.2rem !important;
-    padding-bottom: .45rem; border-bottom: 1px solid {BORDER};
+    color: {NAVY}; font-weight: 700 !important; font-size: 1.5rem !important;
+    letter-spacing: -.035em; margin-top: 1.15rem !important;
+    padding-bottom: .35rem;
 }}
 h3 {{ color: {NAVY}; font-weight: 600 !important; font-size: 1.05rem !important; }}
 [data-testid="stHeaderActionElements"], h1 a, h2 a, h3 a {{ display: none !important; }}  /* hide anchor-link icons */
-.rl-section-caption {{ color: {MUTED}; font-size: .9rem; margin: -.35rem 0 .9rem; }}
+.rl-section-caption {{ color: {MUTED}; font-size: .9rem; margin: -.45rem 0 .4rem; }}
 
 /* ---------- metric cards ---------- */
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]) {{
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem;
+}}
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(5) [data-testid="stMetric"]) {{
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+}}
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]) > [data-testid="stColumn"] {{
+    width: auto; min-width: 0;
+}}
+@container (max-width: 51rem) {{
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(5) [data-testid="stMetric"]) {{
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }}
+}}
+@container (max-width: 34rem) {{
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stMetric"]),
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(5) [data-testid="stMetric"]) {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }}
+}}
 [data-testid="stMetric"] {{
-    background: #ffffff; border: 1px solid {BORDER}; border-radius: 14px;
-    padding: 14px 16px; box-shadow: 0 1px 2px rgba(11,37,69,.04), 0 4px 14px rgba(11,37,69,.05);
+    background: #ffffff; border: 1px solid {BORDER}; border-radius: 12px;
+    padding: .8rem .9rem;
 }}
+[data-testid="stMetricLabel"] {{ min-block-size: 2.5rem; align-items: start; }}
 [data-testid="stMetricLabel"] p {{
-    color: {MUTED} !important; font-size: .74rem !important; font-weight: 600 !important;
-    text-transform: uppercase; letter-spacing: .05em;
+    color: {MUTED} !important; font-size: .78rem !important; font-weight: 600 !important;
+    white-space: normal !important; overflow-wrap: anywhere; line-height: 1.25;
 }}
-[data-testid="stMetricValue"] {{ color: {NAVY}; font-weight: 700; font-size: 1.7rem !important; }}
+[data-testid="stMetricValue"] {{
+    color: {NAVY}; font-weight: 700; font-size: clamp(1.2rem, 3vw, 1.85rem) !important;
+    line-height: 1.15; letter-spacing: -.04em; font-variant-numeric: tabular-nums;
+}}
 
 /* ---------- buttons ---------- */
 .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {{
-    border-radius: 10px; font-weight: 600; padding: .5rem 1.1rem;
-    border: 1px solid {BORDER}; transition: all .15s ease;
+    border-radius: 8px; font-weight: 600; padding: .45rem .85rem;
+    border: 1px solid {BORDER}; transition: background-color .15s ease, border-color .15s ease;
 }}
 .stButton > button:hover, .stDownloadButton > button:hover, [data-testid="stFormSubmitButton"] > button:hover {{
-    border-color: {BLUE}; color: {BLUE}; transform: translateY(-1px);
+    border-color: {ACCENT}; color: {ACCENT};
 }}
 button[kind="primary"], [data-testid="stBaseButton-primary"] {{
-    background: linear-gradient(135deg, {BLUE} 0%, {BLUE_DARK} 100%) !important;
-    color: #fff !important; border: none !important;
-    box-shadow: 0 4px 14px rgba(42,120,214,.30);
+    background: {ACCENT} !important; color: #fff !important;
+    border-color: {ACCENT} !important;
 }}
-button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover {{
-    box-shadow: 0 6px 18px rgba(42,120,214,.40); color: #fff !important;
+button[kind="primary"]:not(:disabled):hover, [data-testid="stBaseButton-primary"]:not(:disabled):hover {{
+    background: {NAVY} !important; border-color: {NAVY} !important;
 }}
-button:disabled {{ opacity: .5; transform: none !important; box-shadow: none !important; cursor: not-allowed; }}
+button:disabled {{ cursor: not-allowed; }}
+[data-testid="stBaseButton-primary"]:disabled {{ opacity: .55; }}
+button:focus-visible, summary:focus-visible {{ outline: 2px solid {ACCENT}; outline-offset: 2px; }}
 
 /* ---------- file uploader ---------- */
 [data-testid="stFileUploaderDropzone"] {{
-    background: {BLUE_SOFT}; border: 2px dashed #9cc2ee; border-radius: 14px; padding: 1.4rem;
-    transition: all .15s ease;
+    background: {BLUE_SOFT}; border: 1px dashed #88acd8; border-radius: 12px; padding: 1rem;
+    transition: background-color .15s ease, border-color .15s ease;
 }}
-[data-testid="stFileUploaderDropzone"]:hover {{ border-color: {BLUE}; background: #e3effc; }}
+[data-testid="stFileUploaderDropzone"]:hover {{ border-color: {ACCENT}; background: #e3effc; }}
 
 /* ---------- expanders, tabs, status, alerts ---------- */
 [data-testid="stExpander"] details {{
@@ -116,8 +151,7 @@ button:disabled {{ opacity: .5; transform: none !important; box-shadow: none !im
     border: 1px solid {BORDER}; border-radius: 12px; overflow: hidden;
 }}
 [data-testid="stPlotlyChart"] {{
-    background: #ffffff; border: 1px solid {BORDER}; border-radius: 14px; padding: 8px;
-    box-shadow: 0 1px 2px rgba(11,37,69,.04), 0 4px 14px rgba(11,37,69,.04);
+    background: #ffffff; border: 1px solid {BORDER}; border-radius: 12px; padding: .5rem;
 }}
 
 /* ---------- review quotes (drill-down) ---------- */
@@ -140,12 +174,15 @@ button:disabled {{ opacity: .5; transform: none !important; box-shadow: none !im
 [data-baseweb="input"], [data-baseweb="select"] > div, textarea {{ border-radius: 10px !important; }}
 
 /* ---------- sidebar ---------- */
-[data-testid="stSidebar"] {{ background: #f3f8fe; border-right: 1px solid {BORDER}; }}
+[data-testid="stSidebar"] {{ background: #edf3fb; border-right: 1px solid {BORDER}; }}
 [data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 {{
     border-bottom: none; margin-top: .6rem !important; font-size: 1rem !important; padding-bottom: 0;
 }}
 [data-testid="stSidebar"] [data-testid="stExpander"] details {{ background: #ffffff; }}
-.rl-side-brand {{ font-weight: 700; color: {NAVY}; font-size: 1.15rem; letter-spacing: -0.01em; }}
+.rl-side-brand {{
+    font-weight: 700; color: {NAVY}; font-size: 1.2rem; letter-spacing: -.035em;
+    padding-bottom: .75rem; border-bottom: 1px solid {BORDER};
+}}
 .rl-side-brand span {{ display: block; color: {MUTED}; font-weight: 400; font-size: .78rem; letter-spacing: 0; }}
 
 /* ---------- misc ---------- */
@@ -165,10 +202,10 @@ def _plotly_theme():
         plot_bgcolor="#ffffff",          # plot area white, so the page's blue tint doesn't show inside the card
         colorway=SERIES,
         margin=dict(l=10, r=10, t=40, b=10),
-        hoverlabel=dict(bgcolor="#ffffff", bordercolor=BORDER, font=dict(color=NAVY)),
+        hoverlabel=dict(bgcolor="#ffffff", bordercolor=PLOT_BORDER, font=dict(color=NAVY)),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, title_text=""),
-        xaxis=dict(gridcolor="#eef2f7", zerolinecolor="#e3e9f2", linecolor=BORDER),
-        yaxis=dict(gridcolor="#eef2f7", zerolinecolor="#e3e9f2", linecolor=BORDER),
+        xaxis=dict(gridcolor="#eef2f7", zerolinecolor="#e3e9f2", linecolor=PLOT_BORDER),
+        yaxis=dict(gridcolor="#eef2f7", zerolinecolor="#e3e9f2", linecolor=PLOT_BORDER),
     )
     pio.templates["returnlens"] = template
     pio.templates.default = "returnlens"

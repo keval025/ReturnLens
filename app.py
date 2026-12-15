@@ -20,7 +20,7 @@ from reasons import REASONS, RECOMMENDATIONS
 
 APP_NAME = "ReturnLens"  # the app name and tagline live here only
 APP_TAGLINE = "See why customers return — and what to fix first"
-PRODUCT_NAME = "WaterScience CLEO Shower & Tap Filter"
+PRODUCT_NAME = "CLEO Shower & Tap Filter"
 TAGGED_FILE = analyze.OUTPUT_FILE  # same paths analyze.py writes to
 LOG_FILE = analyze.LOG_FILE
 INSIGHTS_FILE = analyze.INSIGHTS_FILE
@@ -108,10 +108,10 @@ def header_block():
     last = nice_time(run_at) if run_at else "not run yet"
     st.markdown(
         f'<div class="rl-header"><div>'
-        f'<div class="rl-title">🔍 {APP_NAME}</div>'
+        f'<h1 class="rl-title">{APP_NAME}</h1>'
         f'<div class="rl-tagline">{html.escape(APP_TAGLINE)}</div>'
-        f'<span class="rl-pill">💧 {html.escape(PRODUCT_NAME)}</span></div>'
-        f'<div class="rl-meta">Built for <b>WaterScience</b><br>Last analysis: <b>{last}</b></div></div>',
+        f'<span class="rl-pill">{html.escape(PRODUCT_NAME)}</span></div>'
+        f'<div class="rl-meta"><span>Last analysis</span><strong>{last}</strong></div></div>',
         unsafe_allow_html=True)
 
 
@@ -494,7 +494,8 @@ def insights_section(insights):
                    f"{MODE_LABELS.get(insights.get('mode'), '')} mode · covers all platforms (filters don't apply)")
     else:
         st.caption(f"Built from the recommendations in reasons.py (Gemini not used: {insights.get('note')}) · {when}")
-    st.info(insights["executive_summary"])
+    summary = insights["executive_summary"].replace("WaterScience " + PRODUCT_NAME, PRODUCT_NAME)
+    st.info(summary)
 
     issues = pd.DataFrame([{"Issue": pretty(i["reason"]), "Why customers are unhappy": i["why"],
                             "% of 1-3★": i["evidence_pct"], "Example quote": i["example_quote"]}
