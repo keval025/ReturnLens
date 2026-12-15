@@ -84,7 +84,8 @@ def nice_time(iso):
 
 def style_chart(fig, height=380):
     """Set the chart height; font, colours, grid and legend come from the theme in style.py."""
-    fig.update_layout(height=height, legend_title_text="", margin=dict(r=48))  # room for "38%" labels at the end
+    fig.update_layout(height=height, legend_title_text="", bargap=.28, barcornerradius=3,
+                      margin=dict(r=48))  # room for outside bar labels
     fig.update_traces(cliponaxis=False, selector=dict(type="bar"))  # bar labels may draw past the plot edge
     return fig
 
@@ -103,16 +104,44 @@ def empty_card(title, text="", icon="📭"):
 
 
 def header_block():
-    """Top of the page: name, tagline, product pill and 'Last analysis' on the right."""
+    """Show the dashboard, product, and run context in one masthead."""
     run_at = read_json(LOG_FILE).get("run_at")
-    last = nice_time(run_at) if run_at else "not run yet"
+    last = f'<time datetime="{html.escape(run_at)}">{nice_time(run_at)}</time>' if run_at else "No analysis yet"
     st.markdown(
-        f'<div class="rl-header"><div>'
+        f'<header class="rl-header"><div class="rl-identity">'
         f'<h1 class="rl-title">{APP_NAME}</h1>'
-        f'<div class="rl-tagline">{html.escape(APP_TAGLINE)}</div>'
-        f'<span class="rl-pill">{html.escape(PRODUCT_NAME)}</span></div>'
-        f'<div class="rl-meta"><span>Last analysis</span><strong>{last}</strong></div></div>',
+        f'<div class="rl-product"><strong>WaterScience</strong><span>{html.escape(PRODUCT_NAME)}</span></div></div>'
+        f'<div class="rl-meta"><span>Last analysis</span><strong>{last}</strong></div></header>',
         unsafe_allow_html=True)
+
+
+def review_overview(by_platform, df, neg):
+    """Show product-level counts separately from metrics based on the filtered reviews."""
+    groups = [
+        ("platform", "Platform review totals", "Product selection only", [
+            ("Amazon", f"{by_platform.get('amazon', 0):,}"),
+            ("Flipkart", f"{by_platform.get('flipkart', 0):,}"),
+        ]),
+        ("filtered", "Filtered review metrics", "All sidebar filters", [
+            ("Reviews shown", f"{len(df):,}"),
+            ("Negative share", f"{len(neg) / len(df):.0%}" if len(df) else "–"),
+            ("Avg rating", f"{df['rating'].mean():.2f}★" if len(df) else "–"),
+            ("1–3★ tagged", f"{len(neg):,}"),
+        ]),
+    ]
+    primary_metrics = {"Reviews shown", "Negative share"}
+    sections = []
+    for scope, title, caption, metrics in groups:
+        cards = "".join(f'<div class="rl-kpi{" rl-kpi-primary" if label in primary_metrics else ""}">'
+                        f'<dt>{label}</dt><dd>{value}</dd></div>'
+                        for label, value in metrics)
+        sections.append(f'<section class="rl-kpi-group rl-kpi-{scope}">'
+                        f'<div class="rl-kpi-context"><h3>{title}</h3><p>{caption}</p></div>'
+                        f'<dl>{cards}</dl></section>')
+    st.markdown('<section class="rl-overview" aria-labelledby="review-overview">'
+                '<div class="rl-overview-head"><h2 id="review-overview">Review overview</h2>'
+                '<a href="#add-customer-reviews">Add reviews <span aria-hidden="true">↓</span></a></div>'
+                f'<div class="rl-kpi-groups">{"".join(sections)}</div></section>', unsafe_allow_html=True)
 
 
 def sidebar_filters(df):
@@ -237,7 +266,7 @@ def finish(title, summary, started, **extra):
 def rerun_analysis(title, mode):
     """Re-run on the files already saved (Re-run button, after deleting a file)."""
     started = time.time()
-    with st.status("Analyzing reviews…", expanded=True) as status:
+    with st.container(key="rerun_progress"), st.status("Analyzing reviews…", expanded=True) as status:
         try:
             summary = analysis_steps(mode, 1)
             status.update(label="Done", state="complete")
@@ -298,68 +327,95 @@ def data_files_panel():
 
 
 # ------------------------------------------------------------------ main: add data
-def upload_section(mode):
-    """'📂 Add customer reviews': drag & drop CSVs -> check + preview -> Analyze reviews."""
-    section("📂 Add customer reviews", "Drop review CSVs, check the preview, then click 🔍 Analyze reviews.",
-            anchor="add-customer-reviews")
-    st.caption("Drop one or more CSV files. Names starting with **amazon** / **flipkart** go to that platform; "
-               "for other names you pick the platform. Only **rating** and **body** are required, and common "
-               "column names (review, text, stars, score, heading…) are recognised automatically.")
-    st.download_button("📥 Download CSV template", uploads.TEMPLATE_CSV, file_name="reviews_template.csv",
-                       mime="text/csv")  # own line, so the label is never cut off
+def upload_section(mode, has_results):
+    """Collect CSVs and show how each file will be imported before running analysis."""
+    with st.container(key="import_header"):
+        title, template = st.columns([3, 2], vertical_alignment="center")
+        with title:
+            st.header("Add customer reviews", anchor="add-customer-reviews")
+            st.markdown("Import more reviews from CSV." if has_results else
+                        "Upload a review CSV to run your first analysis.")
+        template.download_button("Download CSV template", uploads.TEMPLATE_CSV, file_name="reviews_template.csv",
+                                 mime="text/csv", icon=":material/download:")
     # Changing the key after a successful save gives a fresh, empty uploader.
     files = st.file_uploader("Review CSV files", type="csv", accept_multiple_files=True,
+                             label_visibility="collapsed",
                              key=f"uploader_{st.session_state.get('upload_round', 0)}")
+    st.caption("Required columns: **rating** and **body**. Common names such as **stars** and **review** also work. "
+               "File names starting with **amazon**, **flipkart**, or **other** select the platform automatically.")
     ready = []  # (check, replace) for every file that passed the checks
     for i, file in enumerate(files or []):
-        data = file.getvalue()
-        check = uploads.check_upload(file.name, data)
-        if check["error"]:
-            st.error(f"**{file.name}** — {check['error']}")
-            continue
-        if check["needs_platform"]:
-            choice = st.selectbox(f"**{file.name}**: which platform are these reviews from?", PLATFORMS,
-                                  index=None, placeholder="Choose a platform…", format_func=str.capitalize,
-                                  key=f"platform_{i}_{file.name}")
-            if choice is None:
-                continue  # not ready until a platform is chosen
-            check = uploads.check_upload(file.name, data, platform=choice)
-        for warning in check["warnings"]:
-            st.warning(f"**{file.name}** — {warning}")
-        if check["renamed"]:
-            st.caption(f"**{file.name}** columns matched: "
-                       + ", ".join(f"{old} → {new}" for old, new in check["renamed"].items()))
-        replace = False
-        if uploads.name_taken(check):
-            choice = st.radio(f"**{check['name']}** already exists in data/{check['platform']}/",
-                              ["Save as next number", "Replace existing file"], key=f"conflict_{i}_{file.name}")
-            replace = choice == "Replace existing file"
-        st.dataframe(pd.DataFrame([uploads.preview(check, replace)]), hide_index=True)
-        st.dataframe(uploads.first_rows(check), hide_index=True)  # first 3 rows, as they will be saved
-        ready.append((check, replace))
+        with st.container(key=f"import_file_{i}"):
+            st.markdown(f'<h3 class="rl-import-file-name">{html.escape(file.name)}</h3>', unsafe_allow_html=True)
+            result = preview_upload(file, i)
+            if result is not None:
+                ready.append(result)
 
-    if st.button("🔍 Analyze reviews", type="primary", disabled=not ready):
-        started = time.time()
-        with st.status("Analyzing reviews…", expanded=True) as status:
-            try:
-                st.write("1) Saving files…")
-                saved = [uploads.save_upload(check, replace) for check, replace in ready]
-                st.session_state["upload_round"] = st.session_state.get("upload_round", 0) + 1  # empty the uploader
-                summary = analysis_steps(mode, 2)
-                status.update(label="Done", state="complete")
-            except OSError as e:
-                status.update(label="Stopped", state="error")
-                st.error(f"Could not save a file ({e}). Nothing was analysed.")
-                return
-            except analyze.AnalysisError as e:
-                status.update(label="Stopped", state="error")
-                st.error(f"The analysis stopped: {e}")
-                return
-            except Exception as e:
-                status.update(label="Stopped", state="error")
-                st.error(f"Something went wrong while analysing the reviews: {type(e).__name__}: {e}")
-                return
-        finish("Files saved and analysis finished", summary, started, files_added=saved)
+    with st.container(key="import_actions", horizontal=True, vertical_alignment="center"):
+        run = st.button("Analyze reviews", type="primary", icon=":material/analytics:", disabled=not ready)
+        if ready and len(ready) == len(files):
+            st.caption(f"{len(ready)} {'file' if len(ready) == 1 else 'files'} ready to analyze")
+        elif ready:
+            st.caption(f"{len(ready)} of {len(files)} files ready to analyze")
+        else:
+            st.caption("Complete the file setup above." if files else "Choose a CSV file to enable analysis.")
+    if run:
+        analyze_uploads(ready, mode)
+
+
+def preview_upload(file, i):
+    """Validate one file, resolve its destination, and show the import preview."""
+    data = file.getvalue()
+    check = uploads.check_upload(file.name, data)
+    if check["error"]:
+        st.error(check["error"])
+        return None
+    if check["needs_platform"]:
+        choice = st.selectbox("Review platform", PLATFORMS, index=None, placeholder="Choose a platform…",
+                              format_func=str.capitalize, key=f"platform_{i}_{file.name}")
+        if choice is None:
+            return None
+        check = uploads.check_upload(file.name, data, platform=choice)
+    for warning in check["warnings"]:
+        st.warning(warning)
+    if check["renamed"]:
+        st.caption("Columns matched: " + ", ".join(f"{old} → {new}" for old, new in check["renamed"].items()))
+    replace = False
+    if uploads.name_taken(check):
+        with st.container(key=f"import_conflict_{i}"):
+            choice = st.radio(f"A file with this name already exists in data/{check['platform']}/",
+                              ["Save as next number", "Replace existing file"], key=f"conflict_{i}_{file.name}")
+        replace = choice == "Replace existing file"
+    st.markdown("**File summary**")
+    st.dataframe(pd.DataFrame([uploads.preview(check, replace)]), hide_index=True, width="stretch")
+    st.markdown("**First three rows**")
+    st.dataframe(uploads.first_rows(check), hide_index=True, width="stretch")
+    return check, replace
+
+
+def analyze_uploads(ready, mode):
+    """Save the ready CSVs and report each stage of analysis."""
+    started = time.time()
+    with st.container(key="upload_progress"), st.status("Analyzing reviews…", expanded=True) as status:
+        try:
+            st.write("1) Saving files…")
+            saved = [uploads.save_upload(check, replace) for check, replace in ready]
+            st.session_state["upload_round"] = st.session_state.get("upload_round", 0) + 1  # empty the uploader
+            summary = analysis_steps(mode, 2)
+            status.update(label="Done", state="complete")
+        except OSError as e:
+            status.update(label="Stopped", state="error")
+            st.error(f"Could not save a file ({e}). Nothing was analysed.")
+            return
+        except analyze.AnalysisError as e:
+            status.update(label="Stopped", state="error")
+            st.error(f"The analysis stopped: {e}")
+            return
+        except Exception as e:
+            status.update(label="Stopped", state="error")
+            st.error(f"Something went wrong while analysing the reviews: {type(e).__name__}: {e}")
+            return
+    finish("Files saved and analysis finished", summary, started, files_added=saved)
 
 
 UPLOAD_INSTEAD = "[⬆ Use the CSV upload instead](#add-customer-reviews) — it works without Apify."
@@ -416,7 +472,7 @@ def link_section(mode):
 def run_link_flow(link, max_reviews, use_saved, mode):
     """Fetch -> save -> the same analysis as the CSV upload, each step shown."""
     started = time.time()
-    with st.status("Fetching and analyzing…", expanded=True) as status:
+    with st.container(key="link_progress"), st.status("Fetching and analyzing…", expanded=True) as status:
         try:
             st.write("1) Fetching reviews from Apify…")
             raw = fetchers.fetch_raw(link, max_reviews, use_saved=use_saved)
@@ -483,39 +539,77 @@ def show_last_run():
 
 
 def insights_section(insights):
-    """'🧠 AI Insights' from data/output/insights.json (written by analyze.py)."""
-    section("🧠 AI Insights", "Gemini's summary of the biggest problems and what to fix first.")
-    if not insights:
-        empty_card("No insights yet", "Click 🔍 Analyze reviews or 🔁 Re-run analysis.", "🧠")
-        return
-    when = nice_time(insights["generated_at"]) if insights.get("generated_at") else ""
-    if insights.get("source") == "gemini":
-        st.caption(f"✨ Generated by Gemini {insights.get('model')} · {when} · "
-                   f"{MODE_LABELS.get(insights.get('mode'), '')} mode · covers all platforms (filters don't apply)")
-    else:
-        st.caption(f"Built from the recommendations in reasons.py (Gemini not used: {insights.get('note')}) · {when}")
-    summary = insights["executive_summary"].replace("WaterScience " + PRODUCT_NAME, PRODUCT_NAME)
-    st.info(summary)
+    """Lead with the saved executive summary and its full-run context."""
+    with st.container(key="executive_summary"):
+        st.header("Executive summary")
+        if not insights:
+            empty_card("No insights yet", "Click Analyze reviews or Re-run analysis.", "🧠")
+            return
 
-    issues = pd.DataFrame([{"Issue": pretty(i["reason"]), "Why customers are unhappy": i["why"],
-                            "% of 1-3★": i["evidence_pct"], "Example quote": i["example_quote"]}
-                           for i in insights.get("top_issues", [])])
-    if not issues.empty:
-        st.subheader("Top issues")
-        st.dataframe(issues, hide_index=True, width="stretch",
-                     column_config={"% of 1-3★": st.column_config.NumberColumn(format="%.1f%%")})
-    if insights.get("quick_wins"):
-        st.success("**⚡ Quick wins (cheap, can ship this week)**\n" +
-                   "\n".join(f"- {w}" for w in insights["quick_wins"]))
-    recs = pd.DataFrame([{"Fix": r["fix"], "Owner": r["owner"], "Effort": r["effort"],
-                          "Expected impact": r["expected_impact"], "Success metric": r["success_metric"]}
-                         for r in insights.get("recommendations", [])])
-    if not recs.empty:
-        st.subheader("Recommended actions")
-        st.dataframe(recs, hide_index=True, width="stretch")
-    if insights.get("risks_or_gaps"):
-        with st.expander("Risks & gaps in this analysis"):
-            st.markdown("\n".join(f"- {r}" for r in insights["risks_or_gaps"]))
+        if insights.get("source") == "gemini":
+            model = insights.get("model")
+            mode = MODE_LABELS.get(insights.get("mode"))
+            source = " · ".join(part for part in ("Gemini", model, mode) if part)
+        else:
+            source = "Rules-based fallback · recommendations in reasons.py"
+            if insights.get("note"):
+                source += f" · {insights['note']}"
+        generated_at = insights.get("generated_at")
+        timestamp = (f'<time datetime="{html.escape(generated_at)}">{nice_time(generated_at)}</time>'
+                     if generated_at else "Unavailable")
+        st.markdown('<dl class="rl-summary-meta">'
+                    f'<div><dt>Source</dt><dd>{html.escape(source)}</dd></div>'
+                    f'<div><dt>Generated</dt><dd>{timestamp}</dd></div>'
+                    '<div><dt>Scope</dt><dd>Full run · all platforms before sidebar filters</dd></div></dl>',
+                    unsafe_allow_html=True)
+        with st.container(key="summary_text"):
+            st.markdown(insights["executive_summary"].replace("WaterScience " + PRODUCT_NAME, PRODUCT_NAME))
+
+        issues = pd.DataFrame([{"Issue": pretty(i["reason"]), "Why customers are unhappy": i["why"],
+                                "% of 1-3★": i["evidence_pct"], "Example quote": i["example_quote"]}
+                               for i in insights.get("top_issues", [])])
+        if not issues.empty:
+            with st.expander("Top issues from the full run"):
+                st.dataframe(issues, hide_index=True, width="stretch",
+                             column_config={"% of 1-3★": st.column_config.NumberColumn(format="%.1f%%")})
+        if insights.get("risks_or_gaps"):
+            with st.expander("Risks & gaps in the full run"):
+                st.markdown("\n".join(f"- {r}" for r in insights["risks_or_gaps"]))
+
+
+def recommendation_cards(rows):
+    """Render fixes with their supporting fields visible at any width."""
+    cards = []
+    for row in rows:
+        reason = f'<h3 class="rl-reason-name">{html.escape(row["Reason"])}</h3>' if "Reason" in row else ""
+        problem = f'<p class="rl-action-problem">{html.escape(row["Problem"])}</p>' if "Problem" in row else ""
+        fix = html.escape(row["Recommended fix"])
+        details = "".join(f'<div data-field="{label}"><dt>{label}</dt><dd>{html.escape(row[label])}</dd></div>'
+                          for label in ("Owner", "Effort", "Success metric", "Expected impact", "Evidence")
+                          if label in row)
+        cards.append(f'<article class="rl-action-card">{reason}{problem}'
+                     f'<p class="rl-action-fix"><strong>Proposed fix</strong><span>{fix}</span></p>'
+                     f'<dl class="rl-action-details">{details}</dl></article>')
+    st.html(f'<div class="rl-action-grid">{"".join(cards)}</div>')
+
+
+def saved_actions(insights):
+    """Keep full-run actions available even when filters exclude all negative reviews."""
+    quick_wins = insights.get("quick_wins", [])
+    recommendations = insights.get("recommendations", [])
+    if not (quick_wins or recommendations):
+        return
+    title = "AI recommendations" if insights.get("source") == "gemini" else "Rules-based recommendations"
+    with st.container(key="saved_actions"):
+        section(title, "Saved from the full run across all platforms, before sidebar filters.")
+        if quick_wins:
+            with st.container(key="quick_wins"):
+                st.subheader("Quick wins")
+                st.markdown("\n".join(f"- {win}" for win in quick_wins))
+        if recommendations:
+            recommendation_cards([{"Recommended fix": r["fix"], "Owner": r["owner"], "Effort": r["effort"],
+                                   "Expected impact": r["expected_impact"], "Success metric": r["success_metric"]}
+                                  for r in recommendations])
 
 
 # ------------------------------------------------------------------ page: sidebar controls
@@ -530,37 +624,29 @@ if st.sidebar.button("🔄 Reload data", help="Clear the cache and read data/out
     load_data.clear()
 st.sidebar.divider()
 
-# ------------------------------------------------------------------ page: add data
+# ------------------------------------------------------------------ page: overview and imports
 header_block()
-show_last_run()
-upload_section(mode)
-link_section(mode)
-if "pending_rerun" in st.session_state:  # Re-run / Delete were clicked in the sidebar
-    rerun_analysis(st.session_state.pop("pending_rerun"), mode)
-st.divider()
+has_results = os.path.exists(TAGGED_FILE)
+if has_results:
+    tagged, insights, log = load_data(file_mtime(TAGGED_FILE), file_mtime(INSIGHTS_FILE), file_mtime(LOG_FILE))
+    tagged = product_filter(tagged)
+    df = sidebar_filters(tagged)
+    neg = df[df["rating"] <= 3]
+    by_platform = tagged["platform"].value_counts()
+    review_overview(by_platform, df, neg)
 
-# ------------------------------------------------------------------ load
-if not os.path.exists(TAGGED_FILE):
-    empty_card("No reviews yet — upload a CSV above to get started",
-               "Drop your review files in 📂 Add customer reviews and click 🔍 Analyze reviews.", "📂")
+with st.container(key="review_import"):
+    upload_section(mode, has_results)
+    show_last_run()
+    if "pending_rerun" in st.session_state:  # Re-run / Delete were clicked in the sidebar
+        rerun_analysis(st.session_state.pop("pending_rerun"), mode)
+    with st.container(key="import_link"):
+        link_section(mode)
+
+if not has_results:
     st.stop()
-
-tagged, insights, log = load_data(file_mtime(TAGGED_FILE), file_mtime(INSIGHTS_FILE), file_mtime(LOG_FILE))
-tagged = product_filter(tagged)
-df = sidebar_filters(tagged)
-neg = df[df["rating"] <= 3]
 # One row per (review, reason), because a review can have several reasons.
 exploded = neg.assign(reason=neg["reasons"].str.split("|")).explode("reason")
-
-# ------------------------------------------------------------------ 1. header
-by_platform = tagged["platform"].value_counts()
-c1, c2, c3, c4, c5, c6 = st.columns(6)
-c1.metric("Amazon", by_platform.get("amazon", 0))
-c2.metric("Flipkart", by_platform.get("flipkart", 0))
-c3.metric("Reviews shown", len(df))
-c4.metric("Negative share", f"{len(neg) / len(df):.0%}" if len(df) else "–")
-c5.metric("Avg rating", f"{df['rating'].mean():.2f}★" if len(df) else "–")
-c6.metric("1–3★ tagged", len(neg))
 
 if log.get("data_source") == "sample":
     st.warning(f"Showing SYNTHETIC sample reviews (N = {len(tagged)}), written to look realistic. "
@@ -576,140 +662,192 @@ insights_section(insights)
 if neg.empty:
     empty_card("No 1–3★ reviews match the current filters",
                "Try widening the platform, rating or date filters in the sidebar.", "🔎")
+    saved_actions(insights)
     st.stop()
 
 # ------------------------------------------------------------------ 3. top reasons
-section("📊 Top return reasons", "Share of 1–3★ reviews mentioning each reason.")
-share = (exploded["reason"].value_counts() / len(neg) * 100).round(1)
-share_df = share.rename("share").reset_index().rename(columns={"index": "reason"})
-share_df["label"] = share_df["reason"].apply(pretty)
-fig = px.bar(share_df.sort_values("share"), x="share", y="label", orientation="h",
-             text=share_df.sort_values("share")["share"].map(lambda v: f"{v:.0f}%"),
-             color_discrete_sequence=[BLUE],
-             labels={"share": "% of 1-3★ reviews", "label": ""})
-fig.update_traces(textposition="outside", hovertemplate="%{y}: %{x:.1f}% of 1-3★ reviews<extra></extra>")
-st.plotly_chart(style_chart(fig, height=60 + 38 * len(share_df)), width="stretch", theme=None)
-st.caption(f"Share of {len(neg)} negative reviews mentioning each reason. "
-           "Bars can add up to more than 100% because one review can give several reasons.")
+with st.container(key="complaint_chart"):
+    with st.container(key="complaint_heading", horizontal=True, vertical_alignment="center"):
+        st.header("Top complaint reasons", width="content")
+        st.markdown(f'<span class="rl-complaint-count">{len(neg):,} filtered 1–3★ reviews</span>',
+                    unsafe_allow_html=True, width="content")
+    st.markdown('<div class="rl-section-caption">Share of 1–3★ reviews mentioning each reason</div>',
+                unsafe_allow_html=True)
+    share = (exploded["reason"].value_counts() / len(neg) * 100).round(1)
+    share_df = share.rename("share").reset_index().rename(columns={"index": "reason"})
+    share_df["label"] = share_df["reason"].apply(pretty)
+    ranked = share_df.sort_values("share")
+    percentages = ranked["share"].map(lambda v: f"{v:.0f}%")
+    leading_label = ranked["label"].iloc[-1]
+    fig = px.bar(ranked, x="share", y="label", orientation="h", text=percentages,
+                 color_discrete_sequence=[BLUE],
+                 labels={"share": "% of 1-3★ reviews", "label": ""})
+    fig.update_traces(textposition="none", marker_color=[style.ACCENT if label == leading_label else BLUE
+                                                        for label in ranked["label"]],
+                      hovertemplate="%{y}: %{x:.1f}% of 1-3★ reviews<extra></extra>")
+    for label, percentage in zip(ranked["label"], percentages):
+        leading = label == leading_label
+        fig.add_annotation(xref="paper", x=1, xshift=36, xanchor="right", yref="y", y=label,
+                           text=f"<b>{percentage}</b>" if leading else percentage,
+                           font=dict(size=13, color=style.ACCENT if leading else style.NAVY),
+                           showarrow=False, captureevents=False)
+    fig.update_xaxes(ticksuffix="%", showline=True, linecolor="#a59886",
+                     zeroline=True, zerolinecolor="#748da6", zerolinewidth=1)
+    fig.update_yaxes(tickfont=dict(weight=600), ticklabelstandoff=6)
+    fig.update_layout(hoverlabel=dict(bgcolor=style.NAVY, bordercolor=style.NAVY,
+                                     font=dict(color="white")))
+    st.plotly_chart(style_chart(fig, height=max(320, 76 + 43 * len(share_df))), width="stretch", theme=None)
+    st.caption("The shares can add up to more than 100% because one review can mention several reasons.")
+
 
 # ------------------------------------------------------------------ 4. severity
-section("⚠️ Severity", "Which reasons include the most serious complaints: product broke, leaked, arrived damaged or is unsafe.")
-rated = neg["severity"].astype(str).isin(["1", "2", "3"])
-severe = exploded[exploded["severity"].astype(str) == "3"]
-if severe.empty:
-    empty_card("No severity-3 complaints in the current view",
-               "Severity is rated by Gemini; run the analysis with a GEMINI_API_KEY (Full AI rates every review).",
-               "✅")
-else:
-    sev = severe["reason"].value_counts().rename("reviews").reset_index()
-    sev["label"] = sev["reason"].apply(pretty)
-    fig = px.bar(sev.sort_values("reviews"), x="reviews", y="label", orientation="h", text="reviews",
-                 color_discrete_sequence=[SERIES[1]], labels={"reviews": "Severity-3 reviews", "label": ""})
-    fig.update_traces(textposition="outside", hovertemplate="%{y}: %{x} severity-3 reviews<extra></extra>")
-    fig.update_layout(xaxis=dict(dtick=1 if sev["reviews"].max() <= 10 else None))
-    st.plotly_chart(style_chart(fig, height=60 + 38 * len(sev)), width="stretch", theme=None)
-st.caption(f"Severity 3 = the product broke, leaked, arrived damaged or is unsafe (rated by Gemini). "
-           f"{rated.sum()} of {len(neg)} negative reviews have a severity"
-           + (" (in Smart mode, reviews tagged by rules alone have none)." if rated.sum() < len(neg) else "."))
+with st.container(key="severity_chart"):
+    section("Severity", "Complaint reasons mentioned in severity-3 reviews.")
+    rated = neg["severity"].astype(str).isin(["1", "2", "3"])
+    severe = exploded[exploded["severity"].astype(str) == "3"]
+    if severe.empty:
+        empty_card("No severity-3 complaints in the current view",
+                   "Severity is rated by Gemini; run the analysis with a GEMINI_API_KEY (Full AI rates every review).",
+                   "✅")
+    else:
+        sev = severe["reason"].value_counts().rename("reviews").reset_index()
+        sev["label"] = sev["reason"].apply(pretty)
+        fig = px.bar(sev.sort_values("reviews"), x="reviews", y="label", orientation="h", text="reviews",
+                     color_discrete_sequence=[SERIES[1]], labels={"reviews": "Severity-3 reviews", "label": ""})
+        fig.update_traces(textposition="outside", hovertemplate="%{y}: %{x} severity-3 reviews<extra></extra>")
+        fig.update_layout(xaxis=dict(dtick=1 if sev["reviews"].max() <= 10 else None))
+        st.plotly_chart(style_chart(fig, height=max(210, 60 + 38 * len(sev))), width="stretch", theme=None)
+    st.caption(f"Severity 3 = the product broke, leaked, arrived damaged or is unsafe (rated by Gemini). "
+               f"{rated.sum()} of {len(neg)} negative reviews have a severity"
+               + (" (in Smart mode, reviews tagged by rules alone have none)." if rated.sum() < len(neg) else "."))
+
 
 # ------------------------------------------------------------------ 5. rules vs Gemini (Full AI only)
 if log.get("mode") == "full":
-    section("🤖 Rules vs Gemini", "How often the keyword rules and Gemini agree, and what Gemini caught that the rules missed.")
-    both = neg[neg["ai_reasons"] != ""]
-    if both.empty:
-        empty_card("Nothing to compare yet", "Gemini did not tag any review in this run.", "🤖")
-    else:
-        rule_sets = both["rule_reasons_only"].map(reason_set)
-        ai_sets = both["ai_reasons"].map(reason_set)
-        same = (rule_sets == ai_sets).mean()
-        overlap = pd.Series([bool(r & a) or (not r and not a) for r, a in zip(rule_sets, ai_sets)]).mean()
-        extra = pd.Series([bool(a - r) for r, a in zip(rule_sets, ai_sets)], index=both.index)
-        missed = pd.Series([not r and bool(a) for r, a in zip(rule_sets, ai_sets)], index=both.index)
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Exactly the same reasons", f"{same:.0%}")
-        m2.metric("At least one reason in common", f"{overlap:.0%}")
-        m3.metric("Gemini added a reason", int(extra.sum()))
-        m4.metric("Rules found nothing, Gemini did", int(missed.sum()))
-        st.caption(f"Compared on {len(both)} negative reviews that Gemini tagged. 'Other' counts as no reason.")
-        examples = both[extra].assign(_missed=missed[extra]).sort_values("_missed", ascending=False).head(6)
-        if not examples.empty:
-            st.subheader("Examples where Gemini found a reason the rules missed")
-            st.dataframe(pd.DataFrame({
-                "Review": examples["raw_text"].str.slice(0, 160),
-                "Rules said": examples["rule_reasons_only"].map(lambda s: ", ".join(pretty(r) for r in s.split("|"))),
-                "Gemini said": examples["ai_reasons"].map(lambda s: ", ".join(pretty(r) for r in s.split("|"))),
-                "Evidence": examples["evidence_quote"],
-            }), hide_index=True, width="stretch")
+    with st.container(key="comparison"):
+        section("Rules vs Gemini", "How often the keyword rules and Gemini agree, and what Gemini caught that the rules missed.")
+        both = neg[neg["ai_reasons"] != ""]
+        if both.empty:
+            empty_card("Nothing to compare yet", "Gemini did not tag any review in this run.", "🤖")
+        else:
+            rule_sets = both["rule_reasons_only"].map(reason_set)
+            ai_sets = both["ai_reasons"].map(reason_set)
+            same = (rule_sets == ai_sets).mean()
+            overlap = pd.Series([bool(r & a) or (not r and not a) for r, a in zip(rule_sets, ai_sets)]).mean()
+            extra = pd.Series([bool(a - r) for r, a in zip(rule_sets, ai_sets)], index=both.index)
+            missed = pd.Series([not r and bool(a) for r, a in zip(rule_sets, ai_sets)], index=both.index)
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Exactly the same reasons", f"{same:.0%}")
+            m2.metric("At least one reason in common", f"{overlap:.0%}")
+            m3.metric("Gemini added a reason", int(extra.sum()))
+            m4.metric("Rules found nothing, Gemini did", int(missed.sum()))
+            st.caption(f"Compared on {len(both)} negative reviews that Gemini tagged. 'Other' counts as no reason.")
+            examples = both[extra].assign(_missed=missed[extra]).sort_values("_missed", ascending=False).head(6)
+            if not examples.empty:
+                st.subheader("Examples where Gemini found a reason the rules missed")
+                st.dataframe(pd.DataFrame({
+                    "Review": examples["raw_text"].str.slice(0, 160),
+                    "Rules said": examples["rule_reasons_only"].map(lambda s: ", ".join(pretty(r) for r in s.split("|"))),
+                    "Gemini said": examples["ai_reasons"].map(lambda s: ", ".join(pretty(r) for r in s.split("|"))),
+                    "Evidence": examples["evidence_quote"],
+                }), hide_index=True, width="stretch")
+
 
 # ------------------------------------------------------------------ 6. trend
-section("📈 Trend by month", "Monthly count of negative reviews for the top 5 reasons.")
-dated = exploded[exploded["month"] != "unknown"]
-top5 = share.index[:5].tolist()
-trend = (dated[dated["reason"].isin(top5)].groupby(["month", "reason"]).size()
-         .unstack(fill_value=0).reindex(columns=top5, fill_value=0))
-all_months = sorted(df.loc[df["month"] != "unknown", "month"].unique())
-trend = trend.reindex(all_months, fill_value=0)
-trend_long = trend.reset_index().melt(id_vars="month", var_name="reason", value_name="reviews")
-trend_long["reason"] = trend_long["reason"].apply(pretty)
-fig = px.line(trend_long, x="month", y="reviews", color="reason", markers=True,
-              color_discrete_sequence=SERIES, labels={"month": "", "reviews": "Negative reviews"})
-fig.update_traces(line=dict(width=2), marker=dict(size=8))
-fig.update_layout(hovermode="x unified", yaxis=dict(dtick=1, rangemode="tozero"))  # whole reviews only
-st.plotly_chart(style_chart(fig), width="stretch", theme=None)
-st.caption("Top 5 reasons only. A sudden spike in one reason (e.g. leakage in one month) "
-           "points to a bad production batch. Monthly counts are small, so treat spikes as leads, not proof.")
-with st.expander("Show trend as a table"):
-    st.dataframe(trend.rename(columns=pretty), width="stretch")
+with st.container(key="trend_chart"):
+    section("Trend by month", "Monthly count of negative reviews for the top 5 reasons.")
+    dated = exploded[exploded["month"] != "unknown"]
+    top5 = share.index[:5].tolist()
+    trend = (dated[dated["reason"].isin(top5)].groupby(["month", "reason"]).size()
+             .unstack(fill_value=0).reindex(columns=top5, fill_value=0))
+    all_months = sorted(df.loc[df["month"] != "unknown", "month"].unique())
+    trend = trend.reindex(all_months, fill_value=0)
+    trend_long = trend.reset_index().melt(id_vars="month", var_name="reason", value_name="reviews")
+    trend_long["reason"] = trend_long["reason"].apply(pretty)
+    fig = px.line(trend_long, x="month", y="reviews", color="reason", markers=True,
+                  color_discrete_sequence=SERIES, labels={"month": "", "reviews": "Negative reviews"})
+    marker_shapes = ("circle", "square", "diamond", "triangle-up", "pentagon")
+    for trace, shape in zip(fig.data, marker_shapes):
+        trace.update(line=dict(width=2.25), marker=dict(symbol=shape, size=7, line=dict(width=.8, color=style.NAVY)),
+                     hovertemplate=f"{html.escape(trace.name)}: <b>%{{y:d}}</b><extra></extra>")
+    fig.update_layout(hovermode="x unified", hoverlabel=dict(bgcolor=style.NAVY, bordercolor=style.NAVY,
+                                                            font=dict(color="white", size=13)),
+                      xaxis=dict(hoverformat="%B %Y"), yaxis=dict(dtick=1, rangemode="tozero"),
+                      legend=dict(y=-.14, yanchor="top", itemwidth=34), margin=dict(l=58, t=30, b=28))
+    st.plotly_chart(style_chart(fig, height=420), width="stretch", theme=None)
+    st.caption("Top 5 reasons only. A sudden spike in one reason (e.g. leakage in one month) "
+               "points to a bad production batch. Monthly counts are small, so treat spikes as leads, not proof.")
+    with st.expander("Show trend as a table"):
+        st.dataframe(trend.rename(columns=pretty), width="stretch")
+
 
 # ------------------------------------------------------------------ 7. drill-down
-section("💬 What customers said", "Real review quotes for the reason you pick.")
-pick = st.selectbox("Pick a reason", share.index.tolist(), format_func=pretty)
-quotes = exploded[exploded["reason"] == pick].sort_values("rating").head(5)
-for row in quotes.itertuples():
-    meta = f"{'★' * row.rating}{'☆' * (5 - row.rating)} · {row.date or 'no date'} · {row.platform}"
-    meta += " · verified" if str(row.verified).lower() == "true" else " · not verified"
-    meta += f" · tagged by {row.tag_source}"
-    if str(row.severity) in ("1", "2", "3"):
-        meta += f" · severity {row.severity}"
-    if getattr(row, "source_file", ""):
-        meta += f" · {os.path.basename(row.source_file)}"
-    st.markdown(f'<div class="rl-quote">{html.escape(row.raw_text)}'
-                f'<div class="rl-quote-meta">{html.escape(meta)}</div></div>', unsafe_allow_html=True)
+with st.container(key="customer_evidence"):
+    section("What customers said", "Review quotes for the selected complaint reason.")
+    pick = st.selectbox("Pick a reason", share.index.tolist(), format_func=pretty)
+    quotes = exploded[exploded["reason"] == pick].sort_values("rating").head(5)
+    quote_cards = []
+    source_labels = {"ai": "Gemini", "rule+ai": "Rules and Gemini", "rule": "Keyword rules",
+                     "no_match": "No match", "needs_manual_review": "Needs manual review"}
+    for row in quotes.itertuples():
+        stars = "★" * row.rating + "☆" * (5 - row.rating)
+        verification = "Verified purchase" if str(row.verified).lower() == "true" else "Unverified purchase"
+        tag = source_labels.get(row.tag_source, row.tag_source)
+        tags = [verification, f"Tag source: {tag}"]
+        if str(row.severity) in ("1", "2", "3"):
+            tags.append(f"Severity {row.severity}")
+        if getattr(row, "source_file", ""):
+            tags.append(os.path.basename(row.source_file))
+        chips = "".join(f"<li>{html.escape(tag)}</li>" for tag in tags)
+        quote_cards.append(f'<figure class="rl-quote"><blockquote>{html.escape(row.raw_text)}</blockquote>'
+                           '<figcaption><div class="rl-quote-meta">'
+                           f'<strong class="rl-rating">{row.rating}/5 <span aria-hidden="true">{stars}</span></strong>'
+                           f'<strong>{html.escape(str(row.platform).capitalize())}</strong>'
+                           f'<span>{html.escape(str(row.date or "Date unavailable"))}</span></div>'
+                           f'<ul class="rl-quote-tags">{chips}</ul></figcaption></figure>')
+    st.html(f'<div class="rl-quote-grid">{"".join(quote_cards)}</div>')
+
 
 # ------------------------------------------------------------------ 8. fix owner
-section("🧩 Who owns the fix?", "Share of 1–3★ reviews by the team that owns the fix, coloured by cost to fix.")
-exploded["owner"] = exploded["reason"].map(lambda r: REASONS.get(r, REASONS["other"])["owner"])
-exploded["fix_cost"] = exploded["reason"].map(lambda r: REASONS.get(r, REASONS["other"])["fix_cost"])
-owner_df = (exploded.groupby(["owner", "fix_cost"])["review_id"].nunique()
-            .div(len(neg)).mul(100).round(1).rename("share").reset_index())
-# Group bars by cost (cheap at the top), then by size, so cheap vs expensive reads at a glance.
-owner_df["cost_rank"] = owner_df["fix_cost"].map({c: i for i, c in enumerate(COST_COLORS)})
-owner_df = owner_df.sort_values(["cost_rank", "share"], ascending=[False, True])
-fig = px.bar(owner_df, x="share", y="owner", color="fix_cost", orientation="h",
-             color_discrete_map=COST_COLORS, category_orders={"fix_cost": list(COST_COLORS)},
-             labels={"share": "% of 1-3★ reviews", "owner": "", "fix_cost": "Cost to fix"})
-fig.update_traces(hovertemplate="%{y}: %{x:.1f}%<extra></extra>")
-st.plotly_chart(style_chart(fig), width="stretch", theme=None)
-cheap = owner_df.loc[owner_df["fix_cost"] == "Cheap", "share"].sum()
-st.caption(f"Light bars are cheap fixes (listing text, images, instructions). They cover {cheap:.0f}% "
-           "of negative-review mentions and can ship this week. Dark bars need product or QC changes.")
+with st.container(key="owner_chart"):
+    section("Who owns the fix?", "Share of 1–3★ reviews by the team that owns the fix, coloured by cost to fix.")
+    exploded["owner"] = exploded["reason"].map(lambda r: REASONS.get(r, REASONS["other"])["owner"])
+    exploded["fix_cost"] = exploded["reason"].map(lambda r: REASONS.get(r, REASONS["other"])["fix_cost"])
+    owner_df = (exploded.groupby(["owner", "fix_cost"])["review_id"].nunique()
+                .div(len(neg)).mul(100).round(1).rename("share").reset_index())
+    # Group bars by cost (cheap at the top), then by size, so cheap vs expensive reads at a glance.
+    owner_df["cost_rank"] = owner_df["fix_cost"].map({c: i for i, c in enumerate(COST_COLORS)})
+    owner_df = owner_df.sort_values(["cost_rank", "share"], ascending=[False, True])
+    fig = px.bar(owner_df, x="share", y="owner", color="fix_cost", orientation="h",
+                 color_discrete_map=COST_COLORS, category_orders={"fix_cost": list(COST_COLORS)},
+                 labels={"share": "% of 1-3★ reviews", "owner": "", "fix_cost": "Cost to fix"})
+    fig.update_traces(hovertemplate="%{y}: %{x:.1f}%<extra></extra>")
+    st.plotly_chart(style_chart(fig), width="stretch", theme=None)
+    cheap = owner_df.loc[owner_df["fix_cost"] == "Cheap", "share"].sum()
+    st.caption(f"Light bars are cheap fixes (listing text, images, instructions). They cover {cheap:.0f}% "
+               "of negative-review mentions and can ship this week. Dark bars need product or QC changes.")
+
 
 # ------------------------------------------------------------------ 9. recommendations
-section("✅ Recommendations", "Suggested fix, owner, effort and success metric for the top reasons.")
-rec_rows = []
-for reason in share.index[:6]:
-    rec = RECOMMENDATIONS.get(reason, RECOMMENDATIONS["other"])
-    rows = exploded[exploded["reason"] == reason]
-    rec_rows.append({
-        "Problem": REASONS[reason]["description"] if reason in REASONS else reason,
-        "Evidence": f"{share[reason]:.0f}% of 1-3★ · \"{build_evidence(rows)}\"",
-        "Recommended fix": rec["fix"],
-        "Owner": REASONS.get(reason, REASONS["other"])["owner"],
-        "Effort": rec["effort"],
-        "Success metric": rec["metric"],
-    })
-st.dataframe(pd.DataFrame(rec_rows), hide_index=True, width="stretch")
-st.caption("Fixes, effort and metrics are editable in reasons.py → RECOMMENDATIONS.")
+saved_actions(insights)
+with st.container(key="filtered_actions"):
+    section("Filtered recommendations", "Suggested fixes for the top complaint reasons in the current sidebar selection.")
+    rec_rows = []
+    for reason in share.index[:6]:
+        rec = RECOMMENDATIONS.get(reason, RECOMMENDATIONS["other"])
+        rows = exploded[exploded["reason"] == reason]
+        rec_rows.append({
+            "Reason": pretty(reason),
+            "Problem": REASONS[reason]["description"] if reason in REASONS else reason,
+            "Evidence": f"{share[reason]:.0f}% of 1-3★ · \"{build_evidence(rows)}\"",
+            "Recommended fix": rec["fix"],
+            "Owner": REASONS.get(reason, REASONS["other"])["owner"],
+            "Effort": rec["effort"],
+            "Success metric": rec["metric"],
+        })
+    recommendation_cards(rec_rows)
+    st.caption("Fixes, effort and metrics are editable in reasons.py → RECOMMENDATIONS.")
+
 
 # ------------------------------------------------------------------ 10. footer
 section("ℹ️ Run details & limitations", "Which AI ran, what it cost, and what this analysis can't tell you.")
