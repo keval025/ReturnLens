@@ -33,7 +33,7 @@ load_dotenv()  # reads GEMINI_API_KEY and GEMINI_MODEL from .env if present
 
 # ---- Settings (change here, not inside functions) ----
 # One folder per platform; the folder name becomes the review's platform.
-PLATFORM_DIRS = {"amazon": "data/amazon", "flipkart": "data/flipkart",
+PLATFORM_DIRS = {"amazon": "data/amazon", "flipkart": "data/flipkart", "myntra": "data/myntra",
                  "other": "data/other"}  # "other" = uploads from any other site
 SAMPLE_FILE = "data/sample_reviews.csv"
 OUTPUT_DIR = "data/output"  # generated files only; safe to delete and re-create

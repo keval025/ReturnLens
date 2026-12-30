@@ -24,7 +24,7 @@ PRODUCT_NAME = "CLEO Shower & Tap Filter"
 TAGGED_FILE = analyze.OUTPUT_FILE  # same paths analyze.py writes to
 LOG_FILE = analyze.LOG_FILE
 INSIGHTS_FILE = analyze.INSIGHTS_FILE
-PLATFORMS = list(analyze.PLATFORM_DIRS)  # ["amazon", "flipkart", "other"], the folder names in data/
+PLATFORMS = list(analyze.PLATFORM_DIRS)  # ["amazon", "flipkart", "myntra", "other"], the folder names in data/
 ENV_FILE = ".env"
 MODE_LABELS = {"smart": "Smart (recommended)", "full": "Full AI", "rules": "Rules only"}
 # Columns added by newer versions of analyze.py; filled with "" when reading older results.
@@ -121,6 +121,7 @@ def review_overview(by_platform, df, neg):
         ("platform", "Platform review totals", "Product selection only", [
             ("Amazon", f"{by_platform.get('amazon', 0):,}"),
             ("Flipkart", f"{by_platform.get('flipkart', 0):,}"),
+            *([("Myntra", f"{by_platform['myntra']:,}")] if by_platform.get("myntra", 0) else []),
         ]),
         ("filtered", "Filtered review metrics", "All sidebar filters", [
             ("Reviews shown", f"{len(df):,}"),
@@ -342,7 +343,7 @@ def upload_section(mode, has_results):
                              label_visibility="collapsed",
                              key=f"uploader_{st.session_state.get('upload_round', 0)}")
     st.caption("Required columns: **rating** and **body**. Common names such as **stars** and **review** also work. "
-               "File names starting with **amazon**, **flipkart**, or **other** select the platform automatically.")
+               "File names starting with **amazon**, **flipkart**, **myntra**, or **other** select the platform automatically.")
     ready = []  # (check, replace) for every file that passed the checks
     for i, file in enumerate(files or []):
         with st.container(key=f"import_file_{i}"):
@@ -427,8 +428,8 @@ def link_section(mode):
         st.caption("Optional: add APIFY_API_TOKEN to .env to fetch reviews from a product link.")
         return
     with st.expander("🔗 Fetch from product link (optional, uses Apify credits)"):
-        url = st.text_input("Paste Amazon.in or Flipkart product link",
-                            placeholder="https://www.amazon.in/dp/B0... or https://www.flipkart.com/.../p/itm...?pid=...")
+        url = st.text_input("Paste Amazon.in, Flipkart or Myntra product link",
+                            placeholder="https://www.amazon.in/dp/B0... or https://www.flipkart.com/.../p/itm...")
         link = None
         if url.strip():
             try:
@@ -447,7 +448,7 @@ def link_section(mode):
                               ["Use saved data (free)", "Fetch again (uses Apify credits)"])
             use_saved = choice.startswith("Use saved")
         if link:
-            cost = 0.0 if (use_saved or fetchers.mock_mode()) else fetchers.estimate_cost_usd(link["platform"], max_reviews)
+            cost = 0.0 if (use_saved or fetchers.mock_mode()) else fetchers.estimate_cost_usd(link, max_reviews)
             st.caption(f"Estimate: up to {max_reviews} reviews · Apify ≈ ${cost:.2f} "
                        f"(≈ ₹{cost * analyze.USD_TO_INR:.0f}) · Gemini ₹0 (free tier)")
 
