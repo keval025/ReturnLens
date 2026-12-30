@@ -75,8 +75,29 @@ def test_flipkart_short_link():
     check("https://dl.flipkart.com/s/xyz", "flipkart", "TWFGU3TCDNYQNDXR")
 
 
-def test_flipkart_without_pid_is_rejected():
-    check_error("https://www.flipkart.com/water-science-cleo/p/itme09021f5b2d0e", "missing the product id")
+def test_flipkart_without_pid_uses_item_id():
+    result = parse_link("https://www.flipkart.com/water-science-cleo/p/itme09021f5b2d0e?lid=LST1")
+    assert result["product_id"] == "itme09021f5b2d0e"
+    assert result["has_pid"] is False
+    assert result["clean_url"] == "https://www.flipkart.com/water-science-cleo/p/itme09021f5b2d0e"
+
+
+def test_flipkart_search_page_is_rejected():
+    check_error("https://www.flipkart.com/search?q=kadhai", "no product code")
+
+
+def test_myntra_product_page_with_tracking():
+    check("https://www.myntra.com/cookware/the+indus+valley/kadhai-or-wok/28907678/buy?utm_source=x",
+          "myntra", "28907678", "https://www.myntra.com/cookware/the+indus+valley/kadhai-or-wok/28907678/buy")
+
+
+def test_myntra_short_and_review_pages():
+    check("myntra.com/28907678", "myntra", "28907678")
+    check("https://www.myntra.com/reviews/28907678", "myntra", "28907678")
+
+
+def test_myntra_category_page_is_rejected():
+    check_error("https://www.myntra.com/kitchen-storage-containers", "no product number")
 
 
 def test_amazon_com_is_rejected():
@@ -88,7 +109,7 @@ def test_amazon_search_page_is_rejected():
 
 
 def test_other_sites_and_empty_are_rejected():
-    for url in ["https://www.myntra.com/filter/123", "", "   ", "not a link", "https://fake-amazon.in.evil.com/dp/B0CJ4T8XK2"]:
+    for url in ["https://www.ajio.com/filter/12345678", "", "   ", "not a link", "https://fake-amazon.in.evil.com/dp/B0CJ4T8XK2"]:
         check_error(url)
 
 

@@ -136,6 +136,37 @@ def map_flipkart(item):
             "verified": bool(item.get("isVerifiedPurchase"))}
 
 
+def flipkart_no_pid_input(link, max_reviews, stars):
+    """natanielsantos/flipkart-reviews-scraper: takes product links without ?pid=...
+    No star filter, so the same "negative first" trick as flipkart_input."""
+    negative_only = set(stars) <= {1, 2, 3}
+    return {"start_urls": [{"url": link["clean_url"]}], "max_reviews_per_product": max_reviews,
+            "sort_by": "NEGATIVE_FIRST" if negative_only else "MOST_RECENT"}
+
+
+def map_flipkart_no_pid(item):
+    """natanielsantos Flipkart actor output -> our columns."""
+    return {"rating": parse_rating(item.get("rating")), "title": item.get("title"),
+            "body": item.get("text"), "date": parse_date(item.get("date")),
+            "verified": bool(item.get("certified_buyer"))}
+
+
+def myntra_input(link, max_reviews, stars):
+    """smart_albatross/myntra-reviews-scraper: can filter by star rating itself."""
+    run_input = {"products": [link["clean_url"]], "maxReviewsPerProduct": max_reviews,
+                 "sortBy": "newest", "includeProductContext": False}
+    if set(stars) != {1, 2, 3, 4, 5}:
+        run_input["ratings"] = [str(s) for s in sorted(stars)]
+    return run_input
+
+
+def map_myntra(item):
+    """Myntra actor output -> our columns. Myntra reviews have no title and no "verified" flag."""
+    return {"rating": parse_rating(item.get("rating")), "title": "",
+            "body": item.get("text"), "date": parse_date(item.get("reviewedAt")), "verified": False}
+
+
+# One entry per actor. Prices are from each actor's Apify page; edit them if they change.
 ACTORS = {
     "amazon": {"env": "APIFY_AMAZON_ACTOR", "default": "axesso_data/amazon-reviews-scraper",
                "price_per_1000_usd": 0.90,  # from the actor's Apify page (Oct 2026); edit if it changes
@@ -143,18 +174,32 @@ ACTORS = {
     "flipkart": {"env": "APIFY_FLIPKART_ACTOR", "default": "khadinakbar/flipkart-reviews-scraper",
                  "price_per_1000_usd": 4.00,  # "from $4.00 / 1,000 reviews" + a small start fee per run
                  "build_input": flipkart_input, "map_item": map_flipkart},
+    # The Flipkart actor above refuses links without ?pid=..., so those links use this one.
+    "flipkart_no_pid": {"env": "APIFY_FLIPKART_NO_PID_ACTOR", "default": "natanielsantos/flipkart-reviews-scraper",
+                        "price_per_1000_usd": 5.00,  # Apify free-plan rate (Dec 2026); $1.50 on Starter
+                        "build_input": flipkart_no_pid_input, "map_item": map_flipkart_no_pid},
+    "myntra": {"env": "APIFY_MYNTRA_ACTOR", "default": "smart_albatross/myntra-reviews-scraper",
+               "price_per_1000_usd": 0.80,  # Dec 2026
+               "build_input": myntra_input, "map_item": map_myntra},
 }
 
 
-def actor_id(platform):
-    """The Apify actor to use for a platform (.env value, or the default)."""
-    actor = ACTORS[platform]
+def actor_key(link):
+    """Which ACTORS entry handles this link: its platform, except Flipkart links without a pid."""
+    if link["platform"] == "flipkart" and not link.get("has_pid", True):
+        return "flipkart_no_pid"
+    return link["platform"]
+
+
+def actor_id(key):
+    """The Apify actor to use for an ACTORS entry (.env value, or the default)."""
+    actor = ACTORS[key]
     return os.getenv(actor["env"], "").strip() or actor["default"]
 
 
-def estimate_cost_usd(platform, max_reviews):
+def estimate_cost_usd(link, max_reviews):
     """Rough Apify cost before running: reviews x price per review."""
-    return max_reviews * ACTORS[platform]["price_per_1000_usd"] / 1000
+    return max_reviews * ACTORS[actor_key(link)]["price_per_1000_usd"] / 1000
 
 
 # ---------------------------------------------------------------- saved raw responses
@@ -186,7 +231,7 @@ def save_raw(link, items, run_input, extra):
     os.makedirs(RAW_DIR, exist_ok=True)
     path = f"{RAW_DIR}/{link['platform']}_{link['product_id']}_{datetime.now():%Y%m%d-%H%M}.json"
     record = {"fetched_at": datetime.now().isoformat(timespec="seconds"), "link": link,
-              "actor": actor_id(link["platform"]), "run_input": run_input, **extra, "items": items}
+              "actor": actor_id(actor_key(link)), "run_input": run_input, **extra, "items": items}
     write_atomic(path, json.dumps(record, ensure_ascii=False, indent=1))
     return path
 
@@ -220,7 +265,7 @@ def explain_apify_error(e, actor):
     return f"Apify error ({code}): {getattr(e, 'message', e)}"
 
 
-def call_apify(platform, run_input, estimate_usd):
+def call_apify(link, run_input, estimate_usd):
     """Run the actor and wait (max 5 minutes). Returns (items, apify_cost_usd or None)."""
     if not apify_token():
         raise FetchError("No APIFY_API_TOKEN. Add it in the sidebar (🔑 API keys) or in .env.")
@@ -230,7 +275,7 @@ def call_apify(platform, run_input, estimate_usd):
     except ImportError:
         raise FetchError("The apify-client package is not installed. Run: pip install apify-client") from None
 
-    actor = actor_id(platform)
+    actor = actor_id(actor_key(link))
     client = ApifyClient(apify_token())
     try:
         run = client.actor(actor).call(
@@ -272,8 +317,8 @@ def fetch_raw(link, max_reviews=100, stars=(1, 2, 3, 4, 5), use_saved=False, sav
     Returns {"items", "source": "apify"|"saved"|"mock", "raw_path", "apify_cost_usd", "estimate_usd"}.
     """
     platform, stars = link["platform"], sorted(stars)
-    run_input = ACTORS[platform]["build_input"](link, max_reviews, stars)
-    estimate = estimate_cost_usd(platform, max_reviews)
+    run_input = ACTORS[actor_key(link)]["build_input"](link, max_reviews, stars)
+    estimate = estimate_cost_usd(link, max_reviews)
     result = {"apify_cost_usd": None, "estimate_usd": estimate, "raw_path": None}
 
     saved = raw_files(platform, link["product_id"])
@@ -281,13 +326,13 @@ def fetch_raw(link, max_reviews=100, stars=(1, 2, 3, 4, 5), use_saved=False, sav
         if saved:
             result.update(items=load_raw(saved[0]), source="saved", raw_path=saved[0].replace("\\", "/"))
         elif mock_mode():
-            result.update(items=fake_items(platform), source="mock")
+            result.update(items=fake_items(actor_key(link)), source="mock")
         else:
             raise FetchError("No saved data for this product yet. Fetch it from Apify first.")
         result["estimate_usd"] = 0.0  # nothing was paid
         return result
 
-    items, cost = call_apify(platform, run_input, estimate)
+    items, cost = call_apify(link, run_input, estimate)
     path = save_raw(link, items, run_input, {"apify_cost_usd": cost}) if save else None
     result.update(items=items, source="apify", raw_path=path, apify_cost_usd=cost)
     return result
@@ -295,7 +340,7 @@ def fetch_raw(link, max_reviews=100, stars=(1, 2, 3, 4, 5), use_saved=False, sav
 
 def to_reviews(items, link, stars=(1, 2, 3, 4, 5), max_reviews=None):
     """Step 2a: actor items -> DataFrame with our columns. Drops rows with no rating or no text."""
-    map_item = ACTORS[link["platform"]]["map_item"]
+    map_item = ACTORS[actor_key(link)]["map_item"]
     rows = [r for r in (map_item(item) for item in items if isinstance(item, dict)) if r]
     df = pd.DataFrame(rows, columns=["rating", "title", "body", "date", "verified"])
     for col in ["title", "body"]:
@@ -341,10 +386,10 @@ def save_reviews(reviews, link):
 
 # ---------------------------------------------------------------- built-in fake data (MOCK_FETCH=1)
 
-def fake_items(platform):
+def fake_items(key):
     """A small fake response in each actor's real output format, for testing without Apify.
     Titles start with [MOCK] so fake reviews are easy to spot (and delete) later."""
-    if platform == "amazon":
+    if key == "amazon":
         return [
             {"statusCode": 200, "reviewId": "M1", "rating": "1.0 out of 5 stars", "title": "[MOCK] Leaks from day one",
              "text": "Water keeps leaking from the joint even after using teflon tape.",
@@ -364,6 +409,26 @@ def fake_items(platform):
             {"statusCode": 200, "reviewId": "M6", "rating": "", "title": "[MOCK] no rating", "text": "Dropped: no rating.",
              "date": "Reviewed in India on 5 October 2026", "verified": True},
             {"statusCode": 404, "statusMessage": "NOT_FOUND"},  # a "penalty" row: no rating, no text -> dropped
+        ]
+    if key == "myntra":
+        return [
+            {"reviewId": "Y1", "rating": 1, "text": "[MOCK] Handle broke within a week.",
+             "reviewedAt": "2026-08-09T12:13:45.000Z"},
+            {"reviewId": "Y2", "rating": 2, "text": "[MOCK] Bahut chhota hai, size photo jaisa nahi.",
+             "reviewedAt": "2026-09-21T06:00:00.000Z"},
+            {"reviewId": "Y3", "rating": 5, "text": "[MOCK] Lovely colour &amp; good quality.",
+             "reviewedAt": "2026-10-02T09:30:00.000Z"},
+            {"reviewId": "Y4", "rating": 3, "text": "", "reviewedAt": "2026-10-03T09:30:00.000Z"},  # no text -> dropped
+        ]
+    if key == "flipkart_no_pid":
+        return [
+            {"id": "F1", "rating": 1, "title": "[MOCK] Rusted", "text": "Rust after the first wash.",
+             "date": "Aug, 2026", "certified_buyer": True},
+            {"id": "F2", "rating": 2, "title": "[MOCK] Too heavy", "text": "Very heavy, handle gets hot.",
+             "date": "Sep, 2026", "certified_buyer": False},
+            {"id": "F3", "rating": 5, "title": "[MOCK] Good", "text": "Works well.",
+             "date": "Oct, 2026", "certified_buyer": True},
+            {"id": "F4", "rating": 4, "title": "", "text": "", "date": "Oct, 2026"},  # no text -> dropped
         ]
     return [
         {"recordType": "product_summary", "productKey": "MOCK", "totalReviews": 6},  # skipped

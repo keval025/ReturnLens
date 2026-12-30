@@ -14,7 +14,7 @@ import analyze  # folder settings + the exact review_id logic used by the analys
 
 REQUIRED_COLUMNS = ["rating", "body"]
 OPTIONAL_COLUMNS = ["title", "date", "verified", "platform", "product_id", "product_url"]
-PLATFORMS = list(analyze.PLATFORM_DIRS)  # ["amazon", "flipkart", "other"]
+PLATFORMS = list(analyze.PLATFORM_DIRS)  # ["amazon", "flipkart", "myntra", "other"]
 LARGE_FILE_MB = 5
 
 # Other common column names -> our names (compared after lowercasing, spaces -> "_").
@@ -76,7 +76,7 @@ def clean_rating(values):
 def check_upload(filename, data, platform=None):
     """Check one uploaded file. Returns a dict; if "error" is set, the file must not be saved.
 
-    platform: the user's choice for files whose name doesn't start with amazon/flipkart/other.
+    platform: the user's choice for files whose name doesn't start with amazon/flipkart/myntra/other.
     """
     from_name = platform_from_name(filename)
     result = {"name": os.path.basename(filename), "platform": from_name or platform,
@@ -128,7 +128,7 @@ def check_upload(filename, data, platform=None):
 def target_path(check, replace):
     """Where the file will be saved.
 
-    Named amazon_/flipkart_ files keep their name (or get the next number if it's taken);
+    Named amazon_/flipkart_/myntra_ files keep their name (or get the next number if it's taken);
     other names become <platform>_<next number>.csv.
     """
     folder = analyze.PLATFORM_DIRS[check["platform"]]

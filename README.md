@@ -33,7 +33,7 @@ rating,title,body,date,verified
 - **Required:** `rating` (1-5; `4.0` and `4 out of 5 stars` also work) and `body`.
 - **Optional:** `title`, `date`, `verified`, `platform`, `product_id`.
 - **Other column names are recognised automatically:** `review` / `review_text` / `comment` / `text` → body, `stars` / `score` → rating, `review_title` / `heading` → title, `review_date` → date.
-- **File name decides the platform:** `amazon_….csv` → Amazon, `flipkart_….csv` → Flipkart. For any other name, the app asks you to pick Amazon / Flipkart / Other and saves it as `<platform>_<next number>.csv`.
+- **File name decides the platform:** `amazon_….csv` → Amazon, `flipkart_….csv` → Flipkart, `myntra_….csv` → Myntra. For any other name, the app asks you to pick Amazon / Flipkart / Myntra / Other and saves it as `<platform>_<next number>.csv`.
 - **Encoding:** UTF-8 (with or without Excel's BOM). Latin-1 files are converted.
 - **Before saving**, each file shows rows, rating mix, how many reviews are **new** vs already in your data, and its first 3 rows. If the name already exists you choose *Save as next number* (default) or *Replace*.
 - Files are written to a temporary `.part` file and renamed when complete, so a failed save never leaves a half-written file.
@@ -76,7 +76,9 @@ How the Gemini step works (`llm.py`):
 
 Only shown when `APIFY_API_TOKEN` is in `.env` (and `pip install apify-client`). Otherwise a small grey note says so.
 
-Paste an Amazon.in or Flipkart link → the app detects platform + product ID → **Test fetch (5 reviews)** to check it works cheaply → **🚀 Fetch & analyze** runs the same analysis as the CSV flow. Raw responses are saved in `data/raw/`, and a product fetched in the last 24 h can be re-used for free.
+Paste an Amazon.in, Flipkart or Myntra link → the app detects platform + product ID → **Test fetch (5 reviews)** to check it works cheaply → **🚀 Fetch & analyze** runs the same analysis as the CSV flow. Raw responses are saved in `data/raw/`, and a product fetched in the last 24 h can be re-used for free.
+
+Flipkart links work with or without `pid=`. The default Flipkart actor needs a `pid`, so links without one go to a second actor. Each marketplace's actor and price is listed in `ACTORS` in `fetchers.py`. **The Myntra actor and the second Flipkart actor have only been tested with fake data so far**, so run *Test fetch* first.
 
 **Why it may fail:** Amazon actively blocks scrapers. In testing, three Amazon fetches through Apify returned **0 reviews**. Third-party actors also break when a site changes its layout, and they need Apify credits. When it fails, the app shows a friendly message and a link back to the CSV upload. It never crashes or blocks the CSV flow.
 
@@ -89,7 +91,7 @@ Reviews are collected manually (or with the browser helper) from public Amazon.i
 - **Top of page**:  Add customer reviews (upload, template, preview,  Analyze reviews with step-by-step progress), then the optional product-link section.
 - **AI Insights**: executive summary, top issues (% + quote), quick wins, recommendations table (fix, owner, effort, impact, metric). The badge says whether Gemini or the fallback wrote it. Insights cover all data, so the sidebar filters don't change them.
 - **Charts**: top reasons, **severity** (severity-3 complaints per reason), **Rules vs Gemini** (Full AI mode only: agreement and examples where Gemini found a reason the rules missed), monthly trend, drill-down quotes, fix owner, recommendations.
-- **Sidebar**:  AI analysis mode,  Re-run analysis,  Data files (row counts; 🗑️ delete after ticking *Yes, delete*, then re-run),  API keys, and filters (product, platform Amazon / Flipkart / Both, rating, dates, verified).
+- **Sidebar**:  AI analysis mode,  Re-run analysis,  Data files (row counts; 🗑️ delete after ticking *Yes, delete*, then re-run),  API keys, and filters (product, platform, rating, dates, verified).
 - **Footer**: AI model · mode · calls · tokens · cost ₹0 · last run time.
 
 The data loader is cached on the modification times of `tagged_reviews.csv`, `insights.json` and `run_log.json`, so the dashboard refreshes by itself after every run.
@@ -98,7 +100,7 @@ The data loader is cached on the modification times of `tagged_reviews.csv`, `in
 
 ```
 data/
-├── amazon/  flipkart/  other/   # your review CSVs (one folder per platform)
+├── amazon/  flipkart/  myntra/  other/   # your review CSVs (one folder per platform)
 ├── raw/                 # raw Apify responses (optional feature; not in git)
 ├── output/              # generated; safe to delete
 │   ├── tagged_reviews.csv  insights.json  run_log.json  ai_cache.json

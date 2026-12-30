@@ -1,4 +1,4 @@
-"""Turn a pasted Amazon.in / Flipkart link into {platform, product_id, clean_url}.
+"""Turn a pasted Amazon.in / Flipkart / Myntra link into {platform, product_id, clean_url}.
 
     parse_link("https://www.amazon.in/dp/B0ABCDEFGH?ref=xyz")
     -> {"platform": "amazon", "product_id": "B0ABCDEFGH", "clean_url": "https://www.amazon.in/dp/B0ABCDEFGH"}
@@ -7,10 +7,11 @@
 import re
 from urllib.parse import parse_qs, urlparse
 
-BAD_LINK = "Paste an Amazon.in or Flipkart product link"
+BAD_LINK = "Paste an Amazon.in, Flipkart or Myntra product link"
 
 AMAZON_HOSTS = {"amazon.in", "www.amazon.in", "m.amazon.in"}
 FLIPKART_HOSTS = {"flipkart.com", "www.flipkart.com", "m.flipkart.com"}
+MYNTRA_HOSTS = {"myntra.com", "www.myntra.com", "m.myntra.com"}
 # Share links that redirect to the full product page.
 SHORT_HOSTS = {"amzn.in", "amzn.to", "amzn.eu", "a.co", "dl.flipkart.com", "fkrt.it", "fkrt.co"}
 
@@ -18,6 +19,8 @@ SHORT_HOSTS = {"amzn.in", "amzn.to", "amzn.eu", "a.co", "dl.flipkart.com", "fkrt
 ASIN_RE = re.compile(r"/(?:dp|gp/product|gp/aw/d|product-reviews)/([A-Z0-9]{10})(?:[/?]|$)", re.IGNORECASE)
 # Flipkart item id: /p/itm... or /product-reviews/itm...
 FLIPKART_ITEM_RE = re.compile(r"/(?:p|product-reviews)/(itm[a-z0-9]+)", re.IGNORECASE)
+# Myntra style id: a long number at the end of the path, e.g. .../28907678/buy, /28907678 or /reviews/28907678
+MYNTRA_ID_RE = re.compile(r"/(\d{5,})(?:/buy)?/?$", re.IGNORECASE)
 
 
 class LinkError(ValueError):
@@ -59,6 +62,8 @@ def parse_link(url, resolve=resolve_short_link):
         return parse_amazon(url)
     if host in FLIPKART_HOSTS:
         return parse_flipkart(url)
+    if host in MYNTRA_HOSTS:
+        return parse_myntra(url)
     if host.startswith("amazon.") or ".amazon." in host:
         raise LinkError(f"{BAD_LINK} (only amazon.in is supported, not {host}).")
     raise LinkError(BAD_LINK)
@@ -75,15 +80,29 @@ def parse_amazon(url):
 
 
 def parse_flipkart(url):
-    """Flipkart: needs the item id (itm...) from the path and the pid from ?pid=..."""
+    """Flipkart: needs the item id (itm...) from the path. The pid from ?pid=... is used when present.
+
+    Links copied from a search engine often have no pid; then the item id identifies the product.
+    """
     parsed = urlparse(url)
     match = FLIPKART_ITEM_RE.search(parsed.path)
     pid = (parse_qs(parsed.query).get("pid") or [""])[0].strip().upper()
-    if not match or not pid:
-        raise LinkError(f"{BAD_LINK}. This Flipkart link is missing the product id (itm... and pid=...) - "
-                        "open the product page and copy the full link.")
+    if not match:
+        raise LinkError(f"{BAD_LINK}. This Flipkart link has no product code (itm...) - "
+                        "open the product page and copy its link.")
     item_id = match.group(1).lower()
     # The readable name part before /p/ (e.g. water-science-cleo-...); some share links have none.
     slug = parsed.path[:match.start()].strip("/").split("/")[0] or "product"
-    return {"platform": "flipkart", "product_id": pid, "item_id": item_id,
-            "clean_url": f"https://www.flipkart.com/{slug}/p/{item_id}?pid={pid}"}
+    clean_url = f"https://www.flipkart.com/{slug}/p/{item_id}"
+    return {"platform": "flipkart", "product_id": pid or item_id, "item_id": item_id, "has_pid": bool(pid),
+            "clean_url": f"{clean_url}?pid={pid}" if pid else clean_url}
+
+
+def parse_myntra(url):
+    """Myntra: the product is identified by the style id, the number at the end of the path."""
+    path = urlparse(url).path
+    match = MYNTRA_ID_RE.search(path)
+    if not match:
+        raise LinkError(f"{BAD_LINK}. This Myntra link has no product number - "
+                        "open the product page and copy its link.")
+    return {"platform": "myntra", "product_id": match.group(1), "clean_url": f"https://www.myntra.com{path}"}
